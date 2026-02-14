@@ -1,0 +1,266 @@
+# Data Sources Configuration
+
+# NOAA Data Sources
+noaa:
+  base_url: "https://www.ncei.noaa.gov/access/services/data/v1"
+  api_version: "v1"
+  
+  datasets:
+    temperature:
+      dataset_id: "GHCND"
+      variables:
+        - TMAX  # Maximum temperature
+        - TMIN  # Minimum temperature
+        - TAVG  # Average temperature
+      units: "celsius"
+    
+    precipitation:
+      dataset_id: "GHCND"
+      variables:
+        - PRCP  # Precipitation
+        - SNOW  # Snowfall
+      units: "mm"
+    
+    drought_indices:
+      dataset_id: "CDR"
+      variables:
+        - PDSI  # Palmer Drought Severity Index
+        - PHDI  # Palmer Hydrological Drought Index
+        - PMDI  # Palmer Modified Drought Index
+        - SPI   # Standardized Precipitation Index
+  
+  regions:
+    corn_belt:
+      states:
+        - Illinois
+        - Iowa
+        - Indiana
+        - Nebraska
+        - Minnesota
+        - South Dakota
+        - Kansas
+        - Missouri
+        - Ohio
+        - Wisconsin
+  
+  rate_limit:
+    requests_per_second: 5
+    retry_attempts: 3
+    retry_delay: 5
+
+# NASA Data Sources
+nasa:
+  power:
+    base_url: "https://power.larc.nasa.gov/api/temporal/daily/point"
+    api_version: "v2.5.7"
+    
+    parameters:
+      - T2M          # Temperature at 2 Meters
+      - T2M_MAX      # Maximum Temperature at 2 Meters
+      - T2M_MIN      # Minimum Temperature at 2 Meters
+      - PRECTOTCORR  # Precipitation Corrected
+      - RH2M         # Relative Humidity at 2 Meters
+      - WS2M         # Wind Speed at 2 Meters
+      - ALLSKY_SFC_SW_DWN  # All Sky Surface Shortwave Downward Irradiance
+    
+    temporal_resolution: "daily"
+    spatial_resolution: "0.5x0.5"
+  
+  modis:
+    base_url: "https://modis.gsfc.nasa.gov/data/"
+    products:
+      - MOD13Q1  # Vegetation Indices 16-Day L3 Global 250m
+      - MOD11A2  # Land Surface Temperature 8-Day L3 Global 1km
+      - MOD15A2H # Leaf Area Index 8-Day L4 Global 500m
+    
+    variables:
+      vegetation:
+        - NDVI  # Normalized Difference Vegetation Index
+        - EVI   # Enhanced Vegetation Index
+      temperature:
+        - LST_Day_1km    # Daytime Land Surface Temperature
+        - LST_Night_1km  # Nighttime Land Surface Temperature
+      lai:
+        - Lai_500m  # Leaf Area Index
+  
+  landsat:
+    base_url: "https://earthexplorer.usgs.gov/"
+    collections:
+      - LANDSAT_8_C2_L2
+      - LANDSAT_9_C2_L2
+    
+    bands:
+      - SR_B4  # Red
+      - SR_B5  # Near Infrared
+      - ST_B10 # Thermal Infrared
+
+# USDA NASS Data
+usda_nass:
+  base_url: "https://quickstats.nass.usda.gov/api"
+  api_version: "api_GET"
+  
+  datasets:
+    crop_yield:
+      commodity: "CORN"
+      data_items:
+        - "CORN, GRAIN - YIELD, MEASURED IN BU / ACRE"
+        - "CORN, GRAIN - PRODUCTION, MEASURED IN BU"
+        - "CORN, GRAIN - ACRES HARVESTED"
+      
+      geographic_level:
+        - COUNTY
+        - STATE
+      
+      years: "2000:2024"
+    
+    crop_progress:
+      data_items:
+        - "CORN - PROGRESS, MEASURED IN PCT PLANTED"
+        - "CORN - PROGRESS, MEASURED IN PCT EMERGED"
+        - "CORN - PROGRESS, MEASURED IN PCT SILKING"
+        - "CORN - PROGRESS, MEASURED IN PCT DOUGH"
+        - "CORN - PROGRESS, MEASURED IN PCT DENTED"
+        - "CORN - PROGRESS, MEASURED IN PCT MATURE"
+        - "CORN - PROGRESS, MEASURED IN PCT HARVESTED"
+      
+      frequency: "WEEKLY"
+    
+    crop_condition:
+      data_items:
+        - "CORN - CONDITION, MEASURED IN PCT EXCELLENT"
+        - "CORN - CONDITION, MEASURED IN PCT GOOD"
+        - "CORN - CONDITION, MEASURED IN PCT FAIR"
+        - "CORN - CONDITION, MEASURED IN PCT POOR"
+        - "CORN - CONDITION, MEASURED IN PCT VERY POOR"
+  
+  rate_limit:
+    requests_per_second: 2
+    retry_attempts: 3
+
+# ECMWF ERA5 Data
+ecmwf:
+  cds_api:
+    base_url: "https://cds.climate.copernicus.eu/api/v2"
+    
+    datasets:
+      era5_reanalysis:
+        dataset_name: "reanalysis-era5-single-levels"
+        
+        variables:
+          - 2m_temperature
+          - total_precipitation
+          - soil_temperature_level_1
+          - soil_temperature_level_2
+          - soil_temperature_level_3
+          - soil_temperature_level_4
+          - volumetric_soil_water_layer_1
+          - volumetric_soil_water_layer_2
+          - volumetric_soil_water_layer_3
+          - volumetric_soil_water_layer_4
+          - surface_solar_radiation_downwards
+          - surface_net_solar_radiation
+          - 10m_u_component_of_wind
+          - 10m_v_component_of_wind
+        
+        temporal_resolution: "hourly"
+        spatial_resolution: "0.25x0.25"
+      
+      era5_land:
+        dataset_name: "reanalysis-era5-land"
+        
+        variables:
+          - soil_temperature_level_1
+          - soil_moisture_level_1
+          - evaporation_from_vegetation_transpiration
+          - potential_evaporation
+          - runoff
+        
+        temporal_resolution: "hourly"
+        spatial_resolution: "0.1x0.1"
+  
+  area:
+    # Bounding box for US Corn Belt [North, West, South, East]
+    coordinates: [49, -104, 37, -80]
+
+# Data Storage Configuration
+storage:
+  raw_data:
+    type: "s3"
+    bucket: "corn-yield-raw-data"
+    prefix: "raw/"
+    
+  processed_data:
+    type: "s3"
+    bucket: "corn-yield-processed-data"
+    prefix: "processed/"
+  
+  features:
+    type: "s3"
+    bucket: "corn-yield-features"
+    prefix: "features/"
+  
+  database:
+    type: "postgresql"
+    host: "${DB_HOST}"
+    port: "${DB_PORT}"
+    database: "${DB_NAME}"
+    schema: "public"
+    
+    tables:
+      weather_data: "weather_observations"
+      yield_data: "crop_yields"
+      predictions: "model_predictions"
+      metadata: "data_metadata"
+
+# Data Quality Checks
+data_quality:
+  missing_data:
+    threshold: 0.05  # Maximum 5% missing values
+    imputation_method: "temporal_interpolation"
+  
+  outlier_detection:
+    method: "iqr"  # iqr, zscore, isolation_forest
+    threshold: 3.0
+  
+  validation_rules:
+    temperature:
+      min: -40
+      max: 50
+      unit: "celsius"
+    
+    precipitation:
+      min: 0
+      max: 500
+      unit: "mm"
+    
+    ndvi:
+      min: -1
+      max: 1
+    
+    yield:
+      min: 0
+      max: 300
+      unit: "bu/acre"
+
+# Update Schedule
+update_schedule:
+  real_time:
+    enabled: true
+    frequency: "hourly"
+    sources:
+      - noaa
+      - nasa_power
+  
+  batch:
+    enabled: true
+    frequency: "daily"
+    time: "02:00"
+    sources:
+      - modis
+      - usda_nass
+  
+  historical_refresh:
+    enabled: true
+    frequency: "monthly"
+    sources:
+      - ecmwf
