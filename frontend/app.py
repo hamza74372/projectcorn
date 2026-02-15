@@ -12,11 +12,16 @@ from datetime import datetime, date, timedelta
 import json
 import numpy as np
 import time
+import os
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from sklearn.metrics import r2_score, mean_absolute_error
 
 # Page configuration - MUST be first Streamlit command
 st.set_page_config(
-    page_title="Corn Yield Prediction System",
-    page_icon="🌽",
+    page_title="Crop Yield Prediction System",
+    page_icon="🌾",
     layout="wide",
     initial_sidebar_state="expanded"
 )
@@ -106,6 +111,93 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
+# ─────────────────────────────────────────────────────────────────────────────
+# SOYBEAN – local dataset & model (no API required)
+# ─────────────────────────────────────────────────────────────────────────────
+SOYBEAN_CSV = "soybean_dataset.csv"
+SOYBEAN_FEATURES = [
+    "Plant Height (PH)",
+    "Number of Pods (NP)",
+    "Biological Weight (BW)",
+    "Number of Seeds per Pod (NSP)",
+]
+SOYBEAN_TARGET = "Seed Yield per Unit Area (SYUA)"
+
+def _find_soybean_csv():
+    """
+    Walk up from app.py and cwd to find soybean_dataset.csv.
+    Returns a resolved pathlib.Path or None.
+    Uses pathlib for reliable cross-platform (Windows/Linux) path handling.
+    NOT cached – must re-run every time so Streamlit cache can't trap a None.
+    """
+    from pathlib import Path
+
+    # Anchor 1: the directory that contains app.py
+    try:
+        app_dir = Path(__file__).resolve().parent
+    except NameError:
+        app_dir = Path.cwd()
+
+    # Anchor 2: the process working directory (where `streamlit run` was called)
+    cwd = Path.cwd().resolve()
+
+    candidates = [
+        # -- relative to app.py location --
+        app_dir / SOYBEAN_CSV,                           # frontend/
+        app_dir.parent / "data" / "raw" / SOYBEAN_CSV,   # data/raw/  ← your layout
+        app_dir.parent / "data" / SOYBEAN_CSV,            # data/
+        app_dir.parent / SOYBEAN_CSV,                     # project root
+        # -- relative to cwd --
+        cwd / SOYBEAN_CSV,
+        cwd / "data" / "raw" / SOYBEAN_CSV,
+        cwd / "data" / SOYBEAN_CSV,
+        cwd / "frontend" / SOYBEAN_CSV,
+        # -- walk up from cwd up to 4 parent levels --
+        *[p / "data" / "raw" / SOYBEAN_CSV for p in list(cwd.parents)[:4]],
+        *[p / SOYBEAN_CSV                   for p in list(cwd.parents)[:4]],
+    ]
+
+    for p in candidates:
+        try:
+            resolved = p.resolve()
+            if resolved.is_file():
+                return resolved
+        except Exception:
+            continue
+    return None
+
+
+def load_soybean_data():
+    """Load soybean CSV. Not cached so the file search always runs fresh."""
+    csv_path = _find_soybean_csv()
+    if csv_path is None:
+        return None, []
+
+    df = pd.read_csv(csv_path)
+    df = df.dropna(subset=SOYBEAN_FEATURES + [SOYBEAN_TARGET])
+    return df, [str(csv_path)]
+
+@st.cache_resource(show_spinner=False)
+def train_soybean_model():
+    """Train and cache the Random Forest regressor on the soybean dataset."""
+    df, found_paths = load_soybean_data()
+    if df is None:
+        return None, None, None, []
+    X = df[SOYBEAN_FEATURES].values
+    y = df[SOYBEAN_TARGET].values
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, random_state=42
+    )
+    model = RandomForestRegressor(n_estimators=100, random_state=42, n_jobs=-1)
+    model.fit(X_train, y_train)
+    y_pred = model.predict(X_test)
+    metrics = {
+        "r2": round(r2_score(y_test, y_pred), 4),
+        "mae": round(mean_absolute_error(y_test, y_pred), 2),
+    }
+    return model, metrics, df, found_paths
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Enable caching for better performance
 @st.cache_data(ttl=300)
 def cached_api_call(url, method="GET", json_data=None):
@@ -209,7 +301,27 @@ def predict_yield(location, prediction_date, weather_conditions, crop_stage):
 
 def main():
     """Main application with enhanced interactivity"""
-    
+
+    # ── Crop selector – lives at the very top of the sidebar ──────────────────
+    with st.sidebar:
+        st.markdown("### 🌾 Select Crop")
+        crop_mode = st.radio(
+            "Select Crop",
+            ["🌽 Corn", "🫘 Soybean"],
+            key="crop_mode",
+            label_visibility="collapsed",
+        )
+        st.markdown("---")
+
+    # ── Route to the appropriate app ──────────────────────────────────────────
+    if crop_mode == "🫘 Soybean":
+        run_soybean_app()
+        return
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # CORN APP (unchanged below – only the sidebar crop-selector header is new)
+    # ══════════════════════════════════════════════════════════════════════════
+
     # Header with animated elements
     st.markdown('<h1 class="main-header">🌽 Corn Yield Prediction System</h1>', unsafe_allow_html=True)
     
@@ -1111,6 +1223,733 @@ def display_yield_prediction_guide():
     )
     fig.update_layout(height=300)
     st.plotly_chart(fig, use_container_width=True)
+
+# ═════════════════════════════════════════════════════════════════════════════
+# SOYBEAN APP – all functions below are self-contained and use the same CSS
+# ═════════════════════════════════════════════════════════════════════════════
+
+def run_soybean_app():
+    """Top-level router for the Soybean application."""
+
+    # Load data + model (model is cached – only trains once per session)
+    with st.spinner("🌱 Loading soybean dataset and training model…"):
+        model, metrics, df, found_paths = train_soybean_model()
+
+    if df is None or model is None:
+        st.error("❌ Could not find `soybean_dataset.csv`.")
+        st.markdown("""
+**The app searched for the file in these locations** (none existed):
+
+| # | Path searched |
+|---|---|
+| 1 | `frontend/soybean_dataset.csv` — same folder as app.py |
+| 2 | `data/raw/soybean_dataset.csv` — ✅ your project layout |
+| 3 | `data/soybean_dataset.csv` |
+| 4 | project root `soybean_dataset.csv` |
+| 5 | cwd and cwd parent folders |
+
+**How to fix — pick whichever applies:**
+
+1. **File missing from disk** (most likely if you cloned fresh):  
+   Copy `soybean_dataset.csv` into `data/raw/` inside your project folder.
+
+2. **Running from wrong directory:**  
+   Open your terminal in `C:/Users/user/Desktop/projectcorn/` and run:
+   ```
+   streamlit run frontend/app.py
+   ```
+
+3. **Quick debug** — run this in your terminal to see what Python finds:
+   ```
+   python -c "import os; print(os.getcwd())"
+   ```
+   The output should be your project root (`projectcorn/`), not `frontend/`.
+""")
+
+        with st.expander("🔍 Runtime diagnostic — click to see actual paths checked"):
+            from pathlib import Path
+            try:
+                app_dir = Path(__file__).resolve().parent
+            except NameError:
+                app_dir = Path.cwd()
+            cwd = Path.cwd().resolve()
+            st.code(f"app.py directory : {app_dir}\ncwd              : {cwd}", language="text")
+            checked = [
+                app_dir / "soybean_dataset.csv",
+                app_dir.parent / "data" / "raw" / "soybean_dataset.csv",
+                app_dir.parent / "data" / "soybean_dataset.csv",
+                cwd / "data" / "raw" / "soybean_dataset.csv",
+                cwd / "data" / "soybean_dataset.csv",
+                cwd / "soybean_dataset.csv",
+            ]
+            rows = []
+            for p in checked:
+                try:
+                    exists = p.resolve().is_file()
+                except Exception:
+                    exists = False
+                rows.append(f"{'✅' if exists else '❌'}  {p.resolve()}")
+            st.code("\n".join(rows), language="text")
+        return
+
+    # ── Soybean sidebar ───────────────────────────────────────────────────────
+    with st.sidebar:
+        st.image("https://img.icons8.com/color/96/000000/soy.png", width=80)
+        st.title("🫘 Soybean Panel")
+
+        sb_page = st.radio(
+            "Select Dashboard View",
+            [
+                "🏠 Overview Dashboard",
+                "🔮 Yield Prediction",
+                "📊 Data Analytics",
+                "ℹ️ Model Info",
+            ],
+            key="sb_nav_radio",
+        )
+
+        st.markdown("---")
+        st.markdown("### 📈 Dataset Stats")
+        c1, c2 = st.columns(2)
+        with c1:
+            st.metric("Records", f"{len(df):,}")
+        with c2:
+            st.metric("R² Score", f"{metrics['r2']:.3f}")
+        st.markdown("---")
+        st.markdown("### 🌿 Model Type")
+        st.info("Random Forest Regressor\n(local · no API needed)")
+
+    # ── Route to soybean pages ────────────────────────────────────────────────
+    if sb_page == "🏠 Overview Dashboard":
+        show_soybean_dashboard(df, metrics)
+    elif sb_page == "🔮 Yield Prediction":
+        show_soybean_prediction(model, df)
+    elif sb_page == "📊 Data Analytics":
+        show_soybean_analytics(df)
+    elif sb_page == "ℹ️ Model Info":
+        show_soybean_model_info(df, metrics, model)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+def show_soybean_dashboard(df: pd.DataFrame, metrics: dict):
+    """Soybean Overview Dashboard – mirrors Corn's dashboard layout."""
+
+    st.markdown(
+        '<h1 class="main-header">🫘 Soybean Yield Prediction System</h1>',
+        unsafe_allow_html=True,
+    )
+
+    # ── Top KPI cards ─────────────────────────────────────────────────────────
+    st.markdown("### 📊 Key Dataset Metrics")
+    col1, col2, col3, col4 = st.columns(4)
+
+    avg_yield = df[SOYBEAN_TARGET].mean()
+    avg_pods  = df["Number of Pods (NP)"].mean()
+    avg_ht    = df["Plant Height (PH)"].mean()
+    avg_bw    = df["Biological Weight (BW)"].mean()
+
+    with col1:
+        st.markdown('<div class="metric-card">', unsafe_allow_html=True)
+        st.metric("Avg Yield (SYUA)", f"{avg_yield:,.0f}", delta="kg/ha")
+        st.markdown('</div>', unsafe_allow_html=True)
+
+    with col2:
+        st.markdown('<div class="metric-card">', unsafe_allow_html=True)
+        st.metric("Avg No. of Pods", f"{avg_pods:.1f}", delta="pods/plant")
+        st.markdown('</div>', unsafe_allow_html=True)
+
+    with col3:
+        st.markdown('<div class="metric-card">', unsafe_allow_html=True)
+        st.metric("Avg Plant Height", f"{avg_ht:.1f} cm")
+        st.markdown('</div>', unsafe_allow_html=True)
+
+    with col4:
+        st.markdown('<div class="metric-card">', unsafe_allow_html=True)
+        st.metric("Avg Biol. Weight", f"{avg_bw:.1f} g")
+        st.markdown('</div>', unsafe_allow_html=True)
+
+    st.markdown("---")
+
+    # ── Charts row 1 ──────────────────────────────────────────────────────────
+    col1, col2 = st.columns(2)
+
+    with col1:
+        st.subheader("📈 Yield Distribution")
+        nbins = st.slider("Histogram bins", 20, 80, 40, key="sb_dash_bins")
+        fig = px.histogram(
+            df,
+            x=SOYBEAN_TARGET,
+            nbins=nbins,
+            title="Seed Yield per Unit Area (SYUA) Distribution",
+            labels={SOYBEAN_TARGET: "Yield (kg/ha)"},
+            color_discrete_sequence=["#4CAF50"],
+        )
+        fig.update_layout(height=320, showlegend=False)
+        st.plotly_chart(fig, use_container_width=True)
+
+    with col2:
+        st.subheader("🌱 Pods vs Yield")
+        sample_df = df.sample(min(2000, len(df)), random_state=1)
+        fig = px.scatter(
+            sample_df,
+            x="Number of Pods (NP)",
+            y=SOYBEAN_TARGET,
+            color="Plant Height (PH)",
+            color_continuous_scale="Greens",
+            title="Number of Pods vs Seed Yield (coloured by Plant Height)",
+            labels={
+                "Number of Pods (NP)": "Pods per Plant",
+                SOYBEAN_TARGET: "Yield (kg/ha)",
+                "Plant Height (PH)": "Height (cm)",
+            },
+            opacity=0.6,
+        )
+        fig.update_layout(height=320)
+        st.plotly_chart(fig, use_container_width=True)
+
+    # ── Charts row 2 ──────────────────────────────────────────────────────────
+    col1, col2 = st.columns(2)
+
+    with col1:
+        st.subheader("📦 Biological Weight vs Yield")
+        fig = px.density_contour(
+            df.sample(min(5000, len(df)), random_state=7),
+            x="Biological Weight (BW)",
+            y=SOYBEAN_TARGET,
+            color_discrete_sequence=["#2E7D32"],
+            title="Biological Weight vs Seed Yield (density)",
+        )
+        fig.update_traces(contours_coloring="fill", colorscale="Greens")
+        fig.update_layout(height=300)
+        st.plotly_chart(fig, use_container_width=True)
+
+    with col2:
+        st.subheader("🫛 Seeds per Pod vs Yield")
+        # pd.cut produces Interval objects; convert to str so Plotly can serialize them
+        _nsp_bins = pd.cut(df["Number of Seeds per Pod (NSP)"], bins=5).astype(str)
+        fig = px.box(
+            df.assign(NSP_bin=_nsp_bins),
+            x="NSP_bin",
+            y=SOYBEAN_TARGET,
+            color_discrete_sequence=["#66BB6A"],
+            title="Yield by Seeds-per-Pod Range",
+            labels={"NSP_bin": "Seeds per Pod (binned)", SOYBEAN_TARGET: "Yield (kg/ha)"},
+            category_orders={"NSP_bin": sorted(_nsp_bins.unique())},
+        )
+        fig.update_layout(height=300)
+        st.plotly_chart(fig, use_container_width=True)
+
+    # ── Quick prediction cards ─────────────────────────────────────────────────
+    st.subheader("🎲 Quick Scenario Summaries")
+    col1, col2, col3 = st.columns(3)
+
+    top10 = df.nlargest(int(len(df) * 0.1), SOYBEAN_TARGET)
+    bot10 = df.nsmallest(int(len(df) * 0.1), SOYBEAN_TARGET)
+
+    with col1:
+        st.markdown('<div class="interactive-card">', unsafe_allow_html=True)
+        st.markdown("### 🏆 Top 10% Yield Avg")
+        st.markdown(
+            f'<div class="prediction-badge">{top10[SOYBEAN_TARGET].mean():,.0f} kg/ha</div>',
+            unsafe_allow_html=True,
+        )
+        st.progress(int(top10[SOYBEAN_TARGET].mean() / df[SOYBEAN_TARGET].max() * 100))
+        st.caption(f"Avg pods: {top10['Number of Pods (NP)'].mean():.0f}")
+        st.markdown('</div>', unsafe_allow_html=True)
+
+    with col2:
+        st.markdown('<div class="interactive-card">', unsafe_allow_html=True)
+        st.markdown("### 📊 Median Yield")
+        median_val = df[SOYBEAN_TARGET].median()
+        st.markdown(
+            f'<div class="prediction-badge">{median_val:,.0f} kg/ha</div>',
+            unsafe_allow_html=True,
+        )
+        st.progress(int(median_val / df[SOYBEAN_TARGET].max() * 100))
+        st.caption("50th percentile")
+        st.markdown('</div>', unsafe_allow_html=True)
+
+    with col3:
+        st.markdown('<div class="interactive-card">', unsafe_allow_html=True)
+        st.markdown("### ⚠️ Bottom 10% Yield Avg")
+        st.markdown(
+            f'<div class="prediction-badge" style="background:linear-gradient(45deg,#FF6B6B,#FF8E53)">'
+            f'{bot10[SOYBEAN_TARGET].mean():,.0f} kg/ha</div>',
+            unsafe_allow_html=True,
+        )
+        st.progress(int(bot10[SOYBEAN_TARGET].mean() / df[SOYBEAN_TARGET].max() * 100))
+        st.caption(f"Avg pods: {bot10['Number of Pods (NP)'].mean():.0f}")
+        st.markdown('</div>', unsafe_allow_html=True)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+def show_soybean_prediction(model: RandomForestRegressor, df: pd.DataFrame):
+    """Soybean Yield Prediction page using the local Random Forest model."""
+
+    st.markdown(
+        '<h1 class="main-header">🫘 Soybean Yield Prediction System</h1>',
+        unsafe_allow_html=True,
+    )
+    st.header("🔮 Live Yield Prediction Engine")
+
+    col1, col2 = st.columns([1, 2])
+
+    with col1:
+        st.markdown("### 🌱 Crop Feature Inputs")
+
+        # Quick scenario presets (outside the form so they trigger rerun)
+        st.markdown("#### 🎯 Quick Scenarios")
+        scenario_cols = st.columns(3)
+
+        if "sb_ph" not in st.session_state:
+            st.session_state.sb_ph  = 50.0
+            st.session_state.sb_np  = 145.0
+            st.session_state.sb_bw  = 115.0
+            st.session_state.sb_nsp = 2.0
+
+        with scenario_cols[0]:
+            if st.button("🏆 High Yield", key="sb_sc_high", use_container_width=True):
+                st.session_state.sb_ph  = 53.0
+                st.session_state.sb_np  = 190.0
+                st.session_state.sb_bw  = 180.0
+                st.session_state.sb_nsp = 2.4
+                st.rerun()
+        with scenario_cols[1]:
+            if st.button("📊 Average", key="sb_sc_avg", use_container_width=True):
+                st.session_state.sb_ph  = 50.0
+                st.session_state.sb_np  = 145.0
+                st.session_state.sb_bw  = 115.0
+                st.session_state.sb_nsp = 2.0
+                st.rerun()
+        with scenario_cols[2]:
+            if st.button("📉 Low Yield", key="sb_sc_low", use_container_width=True):
+                st.session_state.sb_ph  = 44.0
+                st.session_state.sb_np  = 90.0
+                st.session_state.sb_bw  = 55.0
+                st.session_state.sb_nsp = 1.6
+                st.rerun()
+
+        # Prediction form
+        with st.form("soybean_predict_form", clear_on_submit=False):
+            ph = st.slider(
+                "🌿 Plant Height – PH (cm)",
+                min_value=40.0, max_value=56.0,
+                value=float(st.session_state.sb_ph), step=0.1,
+                help="Measured plant height in centimetres",
+            )
+            ht_label = "🌱 Short" if ph < 47 else "🌿 Average" if ph < 53 else "🌳 Tall"
+            st.caption(f"Height category: {ht_label}")
+
+            np_ = st.slider(
+                "🫘 Number of Pods – NP",
+                min_value=75, max_value=218,
+                value=int(st.session_state.sb_np), step=1,
+                help="Total pod count per plant",
+            )
+
+            bw = st.slider(
+                "⚖️ Biological Weight – BW (g)",
+                min_value=32, max_value=236,
+                value=int(st.session_state.sb_bw), step=1,
+                help="Total above-ground biomass weight",
+            )
+
+            nsp = st.slider(
+                "🌾 Seeds per Pod – NSP",
+                min_value=1.4, max_value=2.6,
+                value=float(st.session_state.sb_nsp), step=0.1,
+                help="Average number of seeds per pod",
+            )
+
+            predict_btn = st.form_submit_button(
+                "🔮 Predict Soybean Yield", use_container_width=True
+            )
+
+    with col2:
+        st.markdown("### 📈 Prediction Intelligence")
+
+        if predict_btn:
+            X_input = np.array([[ph, np_, bw, nsp]])
+            with st.spinner("🤖 Running Random Forest inference…"):
+                time.sleep(0.6)
+                prediction = model.predict(X_input)[0]
+
+            # Percentile rank within dataset
+            pct_rank = (df[SOYBEAN_TARGET] < prediction).mean() * 100
+            avg_yield = df[SOYBEAN_TARGET].mean()
+            delta_vs_avg = prediction - avg_yield
+
+            if pct_rank >= 75:
+                st.balloons()
+            st.success("🎯 Yield prediction complete!")
+
+            # Main result cards
+            col_a, col_b, col_c = st.columns(3)
+            with col_a:
+                st.markdown('<div class="metric-card">', unsafe_allow_html=True)
+                st.metric(
+                    "Predicted Yield (SYUA)",
+                    f"{prediction:,.0f} kg/ha",
+                    delta=f"{delta_vs_avg:+,.0f} vs avg",
+                    delta_color="normal",
+                )
+                st.markdown('</div>', unsafe_allow_html=True)
+            with col_b:
+                st.markdown('<div class="metric-card">', unsafe_allow_html=True)
+                st.metric("Dataset Percentile", f"{pct_rank:.1f}%")
+                st.progress(int(pct_rank))
+                st.markdown('</div>', unsafe_allow_html=True)
+            with col_c:
+                st.markdown('<div class="metric-card">', unsafe_allow_html=True)
+                yld_cat = (
+                    "🏆 Excellent" if pct_rank >= 75 else
+                    "✅ Good"      if pct_rank >= 50 else
+                    "🟡 Below Avg" if pct_rank >= 25 else
+                    "⚠️ Poor"
+                )
+                st.metric("Yield Category", yld_cat)
+                st.markdown('</div>', unsafe_allow_html=True)
+
+            # Gauge indicator
+            gauge_max = df[SOYBEAN_TARGET].max()
+            fig = go.Figure(go.Indicator(
+                mode="gauge+number+delta",
+                value=prediction,
+                title={"text": "Yield Gauge (kg/ha)"},
+                delta={"reference": avg_yield, "increasing": {"color": "#2E7D32"}},
+                gauge={
+                    "axis": {"range": [df[SOYBEAN_TARGET].min(), gauge_max]},
+                    "bar": {"color": "#2E7D32"},
+                    "steps": [
+                        {"range": [df[SOYBEAN_TARGET].min(), df[SOYBEAN_TARGET].quantile(0.33)], "color": "lightcoral"},
+                        {"range": [df[SOYBEAN_TARGET].quantile(0.33), df[SOYBEAN_TARGET].quantile(0.67)], "color": "lightyellow"},
+                        {"range": [df[SOYBEAN_TARGET].quantile(0.67), gauge_max], "color": "lightgreen"},
+                    ],
+                    "threshold": {
+                        "line": {"color": "red", "width": 4},
+                        "thickness": 0.75,
+                        "value": avg_yield,
+                    },
+                },
+            ))
+            fig.update_layout(height=300)
+            st.plotly_chart(fig, use_container_width=True)
+
+            # Feature importance context
+            st.markdown("### 🔍 Feature Importance (model-wide)")
+            importance_df = pd.DataFrame({
+                "Feature": SOYBEAN_FEATURES,
+                "Importance": model.feature_importances_,
+            }).sort_values("Importance", ascending=True)
+
+            fig2 = px.bar(
+                importance_df, x="Importance", y="Feature",
+                orientation="h",
+                title="Random Forest Feature Importances",
+                color="Importance",
+                color_continuous_scale="Greens",
+            )
+            fig2.update_layout(height=280, showlegend=False)
+            st.plotly_chart(fig2, use_container_width=True)
+
+            # Smart agronomic advice
+            st.markdown("### 💡 Agronomic Recommendations")
+            if pct_rank >= 75:
+                st.success(
+                    "**Excellent yield potential!**\n"
+                    "- Maintain current cultivation practices\n"
+                    "- Monitor for late-season pod shattering\n"
+                    "- Consider early harvest to lock in quality"
+                )
+            elif pct_rank >= 50:
+                st.info(
+                    "**Good yield – room for improvement.**\n"
+                    "- Review fertiliser scheduling to boost biomass\n"
+                    "- Check pod-set conditions at flowering\n"
+                    "- Monitor plant density for optimal pod count"
+                )
+            elif pct_rank >= 25:
+                st.warning(
+                    "**Below-average yield predicted.**\n"
+                    "- Investigate soil nutrient deficiencies\n"
+                    "- Evaluate irrigation scheduling\n"
+                    "- Consider variety change for next season"
+                )
+            else:
+                st.error(
+                    "**Low yield alert!**\n"
+                    "- Check for disease or pest pressure reducing pods\n"
+                    "- Assess root health and waterlogging risk\n"
+                    "- Consult an agronomist immediately"
+                )
+
+            # Download result
+            result_data = {
+                "inputs": {
+                    "Plant Height (PH)": ph,
+                    "Number of Pods (NP)": np_,
+                    "Biological Weight (BW)": bw,
+                    "Number of Seeds per Pod (NSP)": nsp,
+                },
+                "predicted_yield_kg_ha": round(prediction, 2),
+                "percentile_rank": round(pct_rank, 1),
+                "dataset_average_kg_ha": round(avg_yield, 2),
+                "delta_vs_average": round(delta_vs_avg, 2),
+            }
+            st.download_button(
+                label="📥 Download Prediction Report",
+                data=json.dumps(result_data, indent=2),
+                file_name=f"soybean_yield_prediction_{date.today()}.json",
+                mime="application/json",
+            )
+
+        else:
+            st.info("👈 Adjust the sliders and click **Predict Soybean Yield** to get a local ML prediction.")
+
+            # Teaser: live average context while user adjusts sliders
+            st.markdown("### 📊 Dataset Reference Ranges")
+            ref_data = pd.DataFrame({
+                "Feature": ["Plant Height (PH)", "Number of Pods (NP)",
+                            "Biological Weight (BW)", "Seeds per Pod (NSP)"],
+                "Min":   [40.4,  75,  32, 1.4],
+                "Mean":  [50.0, 145, 115, 2.0],
+                "Max":   [55.7, 218, 236, 2.6],
+            })
+            st.dataframe(ref_data.set_index("Feature"), use_container_width=True)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+def show_soybean_analytics(df: pd.DataFrame):
+    """Soybean Data Analytics page – mirrors Corn's Analytics Hub layout."""
+
+    st.markdown(
+        '<h1 class="main-header">🫘 Soybean Yield Prediction System</h1>',
+        unsafe_allow_html=True,
+    )
+    st.header("📊 Soybean Data Analytics Hub")
+
+    tab1, tab2, tab3 = st.tabs(
+        ["📈 Feature Distributions", "🔗 Correlation Analysis", "📉 Yield Deep Dive"]
+    )
+
+    with tab1:
+        st.subheader("📈 Feature Distributions")
+        feature_choice = st.selectbox(
+            "Select feature to explore",
+            SOYBEAN_FEATURES + [SOYBEAN_TARGET],
+            key="sb_feat_dist",
+        )
+        col1, col2 = st.columns(2)
+        with col1:
+            fig = px.histogram(
+                df, x=feature_choice, nbins=50,
+                title=f"Distribution of {feature_choice}",
+                color_discrete_sequence=["#4CAF50"],
+            )
+            fig.update_layout(height=350)
+            st.plotly_chart(fig, use_container_width=True)
+        with col2:
+            fig = px.box(
+                df, y=feature_choice,
+                title=f"Box Plot – {feature_choice}",
+                color_discrete_sequence=["#2E7D32"],
+            )
+            fig.update_layout(height=350)
+            st.plotly_chart(fig, use_container_width=True)
+
+        # Descriptive stats
+        st.markdown("#### Descriptive Statistics")
+        st.dataframe(
+            df[SOYBEAN_FEATURES + [SOYBEAN_TARGET]].describe().round(3),
+            use_container_width=True,
+        )
+
+    with tab2:
+        st.subheader("🔗 Correlation Heatmap")
+        cols_for_corr = SOYBEAN_FEATURES + [SOYBEAN_TARGET]
+        corr = df[cols_for_corr].corr().round(3)
+
+        fig = px.imshow(
+            corr,
+            text_auto=True,
+            color_continuous_scale="RdYlGn",
+            title="Pearson Correlation – Soybean Features & Yield",
+            zmin=-1, zmax=1,
+        )
+        fig.update_layout(height=450)
+        st.plotly_chart(fig, use_container_width=True)
+
+        st.markdown("#### Pairwise Scatter (sample of 1,000 rows)")
+        x_feat = st.selectbox("X-axis", SOYBEAN_FEATURES, index=0, key="sb_px")
+        y_feat = st.selectbox("Y-axis", SOYBEAN_FEATURES + [SOYBEAN_TARGET], index=4, key="sb_py")
+        color_feat = st.selectbox("Colour by", SOYBEAN_FEATURES, index=1, key="sb_pc")
+        sample_df = df.sample(min(1000, len(df)), random_state=42)
+        fig = px.scatter(
+            sample_df, x=x_feat, y=y_feat,
+            color=color_feat,
+            color_continuous_scale="Greens",
+            title=f"{x_feat} vs {y_feat}",
+            opacity=0.7,
+        )
+        fig.update_layout(height=380)
+        st.plotly_chart(fig, use_container_width=True)
+
+    with tab3:
+        st.subheader("📉 Yield Deep Dive")
+
+        col1, col2 = st.columns(2)
+        with col1:
+            # Yield percentile distribution
+            percentiles = [10, 25, 50, 75, 90]
+            pct_vals = [df[SOYBEAN_TARGET].quantile(p / 100) for p in percentiles]
+            fig = go.Figure()
+            fig.add_trace(go.Bar(
+                x=[f"P{p}" for p in percentiles],
+                y=pct_vals,
+                marker_color=["#ef5350", "#ff8a65", "#66BB6A", "#2E7D32", "#1B5E20"],
+                text=[f"{v:,.0f}" for v in pct_vals],
+                textposition="outside",
+            ))
+            fig.update_layout(
+                title="Yield Percentile Benchmarks (kg/ha)",
+                yaxis_title="Yield (kg/ha)", height=350,
+            )
+            st.plotly_chart(fig, use_container_width=True)
+
+        with col2:
+            # Yield by pod count bins
+            _pod_labels = ["Very Low", "Low", "Medium", "High", "Very High"]
+            df_plot = df.copy()
+            # Cast to str to strip Categorical/Interval dtype — Plotly requires plain strings
+            df_plot["Pod Bins"] = pd.cut(
+                df_plot["Number of Pods (NP)"],
+                bins=5,
+                labels=_pod_labels,
+            ).astype(str)
+            fig = px.violin(
+                df_plot, x="Pod Bins", y=SOYBEAN_TARGET,
+                color="Pod Bins",
+                color_discrete_sequence=px.colors.sequential.Greens_r,
+                title="Yield Distribution by Pod Count Category",
+                box=True,
+                category_orders={"Pod Bins": _pod_labels},
+            )
+            fig.update_layout(height=350, showlegend=False)
+            st.plotly_chart(fig, use_container_width=True)
+
+        # Yield trend over sorted records (as a proxy for trend)
+        st.markdown("#### Cumulative Yield Curve (sorted records)")
+        sorted_yield = np.sort(df[SOYBEAN_TARGET].values)
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(
+            x=list(range(len(sorted_yield))),
+            y=sorted_yield,
+            mode="lines",
+            line=dict(color="#2E7D32", width=2),
+            name="Yield",
+            fill="tozeroy",
+            fillcolor="rgba(46,125,50,0.15)",
+        ))
+        fig.add_hline(
+            y=df[SOYBEAN_TARGET].mean(), line_dash="dash",
+            line_color="red", annotation_text="Mean",
+        )
+        fig.update_layout(
+            title="Sorted Yield Curve (all records)",
+            xaxis_title="Record rank (ascending yield)",
+            yaxis_title="Yield (kg/ha)", height=350,
+        )
+        st.plotly_chart(fig, use_container_width=True)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+def show_soybean_model_info(df: pd.DataFrame, metrics: dict, model: RandomForestRegressor):
+    """Soybean Model Info page – mirrors Corn's System Info layout."""
+
+    st.markdown(
+        '<h1 class="main-header">🫘 Soybean Yield Prediction System</h1>',
+        unsafe_allow_html=True,
+    )
+    st.header("ℹ️ Model & System Information")
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        st.markdown("### 🏗️ Model Architecture")
+        with st.expander("🔍 Data Flow", expanded=True):
+            st.info(
+                "**Pipeline:**\n"
+                "```\n"
+                "soybean_dataset.csv\n"
+                "   → Feature selection (PH, NP, BW, NSP)\n"
+                "   → 80/20 train/test split\n"
+                "   → RandomForestRegressor (100 trees)\n"
+                "   → Cached prediction model\n"
+                "```"
+            )
+
+        st.markdown("### 📚 Features Used")
+        for i, feat in enumerate(SOYBEAN_FEATURES, 1):
+            with st.expander(f"{i}. {feat}"):
+                col_min = df[feat].min()
+                col_max = df[feat].max()
+                col_mean = df[feat].mean()
+                st.write(f"**Min:** {col_min:.2f} | **Mean:** {col_mean:.2f} | **Max:** {col_max:.2f}")
+                fig = px.histogram(
+                    df, x=feat, nbins=30, color_discrete_sequence=["#66BB6A"]
+                )
+                fig.update_layout(height=180, showlegend=False, margin=dict(t=10, b=10))
+                st.plotly_chart(fig, use_container_width=True)
+
+    with col2:
+        st.markdown("### 🔧 Model Specifications")
+        specs = {
+            "🤖 Algorithm": "Random Forest Regressor",
+            "🌲 Estimators": "100 trees",
+            "📊 Train/Test Split": "80% / 20%",
+            "🎲 Random State": "42 (reproducible)",
+            "⚙️ Jobs": "Parallel (-1, all cores)",
+            "🎨 Frontend": "Streamlit + Plotly",
+        }
+        for k, v in specs.items():
+            st.metric(k, v)
+
+        st.markdown("### 📈 Test-Set Performance")
+        perf_cols = st.columns(2)
+        with perf_cols[0]:
+            st.markdown('<div class="metric-card">', unsafe_allow_html=True)
+            st.metric("R² Score", f"{metrics['r2']:.4f}", delta="higher is better")
+            st.markdown('</div>', unsafe_allow_html=True)
+        with perf_cols[1]:
+            st.markdown('<div class="metric-card">', unsafe_allow_html=True)
+            st.metric("MAE (kg/ha)", f"{metrics['mae']:,.1f}", delta="lower is better", delta_color="inverse")
+            st.markdown('</div>', unsafe_allow_html=True)
+
+        st.markdown("### 🟢 System Status")
+        status_cols = st.columns(2)
+        with status_cols[0]:
+            st.success("Dataset: Loaded ✔")
+            st.success("Model: Trained ✔")
+            st.success("Predictions: Ready ✔")
+        with status_cols[1]:
+            st.info("Mode: Local (no API)")
+            st.info("Cache: Active")
+            st.info(f"Records: {len(df):,}")
+
+        # Feature importance bar
+        st.markdown("### 🌟 Feature Importance")
+        fi_df = pd.DataFrame({
+            "Feature": SOYBEAN_FEATURES,
+            "Importance": model.feature_importances_,
+        }).sort_values("Importance", ascending=True)
+        fig = px.bar(
+            fi_df, x="Importance", y="Feature",
+            orientation="h", color="Importance",
+            color_continuous_scale="Greens",
+            title="Feature Importances (Random Forest)",
+        )
+        fig.update_layout(height=250, showlegend=False)
+        st.plotly_chart(fig, use_container_width=True)
 
 if __name__ == "__main__":
     main()
